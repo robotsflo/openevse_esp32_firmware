@@ -121,7 +121,9 @@ jobs:
           restore-keys: pio-${{ env.BUILD_ENV }}-
 
       - name: Installer PlatformIO
-        run: pip install --upgrade platformio
+        # intelhex & co : modules Python dont l'esptool de PlatformIO a besoin
+        # pour fabriquer bootloader.bin, absents d'une installation pip simple.
+        run: pip install --upgrade platformio intelhex pyserial reedsolo ecdsa bitstring cryptography
 
       - name: Prendre ArduinoMongoose sur GitHub plutôt que sur le registre
         # Certaines anciennes versions d'ArduinoMongoose (ex. 0.0.20, demandée par
