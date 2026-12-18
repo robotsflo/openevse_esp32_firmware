@@ -142,6 +142,10 @@ jobs:
           # Le numéro de version vient de GITHUB_REF_NAME (scripts/auto_fw_version.py) :
           # sans ça le firmware s'annoncerait "ci_xxxx" au lieu de "vX.Y.Z".
           export GITHUB_REF_NAME="$TAG"
+          # Nos modifications (adresse OTA, en-têtes régénérés) feraient ajouter
+          # "_modified" au numéro de version ("v5.1.4_modified"), ce qui fausse
+          # la comparaison avec les releases. On garde le numéro du tag tel quel.
+          sed -i 's/"_modified"/""/g' scripts/auto_fw_version.py
           if [ -x scripts/pio ]; then
             export PLATFORMIO_BIN="$(command -v pio)"
             scripts/pio run -e "$BUILD_ENV"
