@@ -123,6 +123,15 @@ jobs:
       - name: Installer PlatformIO
         run: pip install --upgrade platformio
 
+      - name: Prendre ArduinoMongoose sur GitHub plutôt que sur le registre
+        # Certaines anciennes versions d'ArduinoMongoose (ex. 0.0.20, demandée par
+        # la 5.1.1) ne sont plus servies par le registre PlatformIO. Le même code
+        # est disponible sur GitHub sous le tag vX.Y.Z.
+        run: |
+          set -euo pipefail
+          sed -i -E 's|jeremypoulter/ArduinoMongoose *@ *([0-9][0-9.]*)|https://github.com/jeremypoulter/ArduinoMongoose.git#v\1|' platformio*.ini
+          grep -n "ArduinoMongoose" platformio*.ini
+
       - name: Compiler le firmware
         run: |
           set -euo pipefail
