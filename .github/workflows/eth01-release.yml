@@ -1,0 +1,158 @@
+# .github/workflows/eth01-release.yml
+#
+# Suit les releases stables d'OpenEVSE/openevse_esp32_firmware et, pour chaque
+# nouvelle version, compile wt32-eth01 avec une interface web dont la mise à
+# jour en ligne pointe sur CE dépôt, puis publie une release stable ici.
+#
+# À placer sur la branche par défaut du fork (ex. une branche orpheline "ci").
+
+name: Build wt32-eth01 from upstream releases
+
+on:
+  schedule:
+    - cron: '17 4 * * *'          # tous les jours à 4 h 17 UTC
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag upstream à compiler (vide = dernière release stable)'
+        required: false
+      force:
+        description: 'Recompiler même si la release existe déjà'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: eth01-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: OpenEVSE/openevse_esp32_firmware
+  BUILD_ENV: wt32-eth01
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - name: Choisir la version upstream
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_TAG:-}" ]; then
+            TAG="$INPUT_TAG"
+          else
+            # /releases/latest = dernière release ni brouillon ni pré-release
+            TAG=$(gh api "repos/$UPSTREAM/releases/latest" -q .tag_name)
+          fi
+          echo "Upstream : $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+             && [ "${FORCE:-false}" != "true" ]; then
+            echo "Déjà publié ici, rien à faire."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - name: Récupérer le code upstream au tag
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: ${{ env.TAG }}
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Rediriger la mise à jour en ligne vers ce dépôt
+        run: |
+          set -euo pipefail
+          f=gui-nightshift/src/lib/config/firmware.js
+          sed -i "s#repos/OpenEVSE/openevse_esp32_firmware/releases#repos/${GITHUB_REPOSITORY}/releases#" "$f"
+          # Échoue si upstream a déplacé/renommé l'URL : mieux vaut aucun build
+          # qu'un build qui repointe en silence sur OpenEVSE.
+          grep -q "repos/${GITHUB_REPOSITORY}/releases" "$f"
+          if grep -q "repos/OpenEVSE/openevse_esp32_firmware/releases" "$f"; then exit 1; fi
+          grep -n "api.github.com" "$f"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Compiler l'interface web
+        run: |
+          cd gui-nightshift
+          npm ci
+          npm run build
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: pio-${{ env.BUILD_ENV }}-${{ hashFiles('platformio*.ini') }}
+          restore-keys: pio-${{ env.BUILD_ENV }}-
+
+      - name: Installer PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Compiler le firmware
+        run: |
+          set -euo pipefail
+          # Les en-têtes de l'interface sont régénérés depuis gui-nightshift/dist
+          rm -f src/web_static/*.h
+          # Le numéro de version vient de GITHUB_REF_NAME (scripts/auto_fw_version.py) :
+          # sans ça le firmware s'annoncerait "ci_xxxx" au lieu de "vX.Y.Z".
+          export GITHUB_REF_NAME="$TAG"
+          export PLATFORMIO_BIN="$(command -v pio)"
+          scripts/pio run -e "$BUILD_ENV"
+          cp ".pio/build/$BUILD_ENV/firmware.bin" "$BUILD_ENV.bin"
+          ls -l "$BUILD_ENV.bin"
+
+      - name: Publier la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$TAG" "$BUILD_ENV.bin" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "${{ github.event.repository.default_branch }}" \
+            --title "$TAG" \
+            --notes "Build $BUILD_ENV de https://github.com/$UPSTREAM/releases/tag/$TAG, mise à jour en ligne redirigée vers ce dépôt." \
+            --latest
+
+  # GitHub désactive les tâches planifiées d'un dépôt public sans commit depuis
+  # 60 jours : un petit commit mensuel les garde actives.
+  keepalive:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Commit de maintien si besoin
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $(( 45 * 86400 )) ]; then
+            date -u +%FT%TZ > .keepalive
+            git config user.name github-actions
+            git config user.email github-actions@users.noreply.github.com
+            git add .keepalive
+            git commit -m "keepalive"
+            git push
+          fi
