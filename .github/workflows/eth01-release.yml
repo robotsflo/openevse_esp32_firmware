@@ -81,13 +81,24 @@ jobs:
       - name: Rediriger la mise à jour en ligne vers ce dépôt
         run: |
           set -euo pipefail
-          f=gui-nightshift/src/lib/config/firmware.js
-          sed -i "s#repos/OpenEVSE/openevse_esp32_firmware/releases#repos/${GITHUB_REPOSITORY}/releases#" "$f"
-          # Échoue si upstream a déplacé/renommé l'URL : mieux vaut aucun build
+          # L'interface est dans gui-nightshift (code récent) ou gui-v2 (5.1.x).
+          GUI=""
+          for d in gui-nightshift gui-v2; do
+            if [ -f "$d/package.json" ]; then GUI="$d"; break; fi
+          done
+          [ -n "$GUI" ] || { echo "Dossier de l'interface introuvable"; exit 1; }
+          echo "GUI_DIR=$GUI" >> "$GITHUB_ENV"
+          # Ancien nom du dépôt (ESP32_WiFi_V4.x) ou nom actuel, selon la version.
+          PATTERN='repos/OpenEVSE/(openevse_esp32_firmware|ESP32_WiFi_V4\.x)/releases'
+          FILES=$(grep -rlE "$PATTERN" "$GUI/src" || true)
+          [ -n "$FILES" ] || { echo "Adresse des releases introuvable dans $GUI/src"; exit 1; }
+          for f in $FILES; do
+            sed -i -E "s#${PATTERN}#repos/${GITHUB_REPOSITORY}/releases#g" "$f"
+          done
+          # Échoue s'il reste une adresse OpenEVSE : mieux vaut aucun build
           # qu'un build qui repointe en silence sur OpenEVSE.
-          grep -q "repos/${GITHUB_REPOSITORY}/releases" "$f"
-          if grep -q "repos/OpenEVSE/openevse_esp32_firmware/releases" "$f"; then exit 1; fi
-          grep -n "api.github.com" "$f"
+          if grep -rqE "$PATTERN" "$GUI/src"; then exit 1; fi
+          grep -rn "api.github.com" $FILES
 
       - uses: actions/setup-node@v7
         with:
@@ -95,8 +106,8 @@ jobs:
 
       - name: Compiler l'interface web
         run: |
-          cd gui-nightshift
-          npm ci
+          cd "$GUI_DIR"
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
           npm run build
 
       - uses: actions/setup-python@v7
@@ -120,8 +131,12 @@ jobs:
           # Le numéro de version vient de GITHUB_REF_NAME (scripts/auto_fw_version.py) :
           # sans ça le firmware s'annoncerait "ci_xxxx" au lieu de "vX.Y.Z".
           export GITHUB_REF_NAME="$TAG"
-          export PLATFORMIO_BIN="$(command -v pio)"
-          scripts/pio run -e "$BUILD_ENV"
+          if [ -x scripts/pio ]; then
+            export PLATFORMIO_BIN="$(command -v pio)"
+            scripts/pio run -e "$BUILD_ENV"
+          else
+            pio run -e "$BUILD_ENV"
+          fi
           cp ".pio/build/$BUILD_ENV/firmware.bin" "$BUILD_ENV.bin"
           ls -l "$BUILD_ENV.bin"
 
